@@ -19,6 +19,26 @@ Env vars auto-injected: `PAPERCLIP_AGENT_ID`, `PAPERCLIP_COMPANY_ID`, `PAPERCLIP
 
 Some adapters also inject `PAPERCLIP_WAKE_PAYLOAD_JSON` on comment-driven wakes. When present, it contains the compact issue summary and the ordered batch of new comment payloads for this wake. Use it first. For comment wakes, treat that batch as the highest-priority new context in the heartbeat: in your first task update or response, acknowledge the latest comment and say how it changes your next action before broad repo exploration or generic wake boilerplate. Only fetch the thread/comments API immediately when `fallbackFetchNeeded` is true or you need broader context than the inline batch provides.
 
+### Claude Code local adapter safety note
+
+If you are running inside `claude_local`, do **not** call Paperclip APIs through Bash commands that expand `PAPERCLIP_*` env vars, for example:
+
+- `echo $PAPERCLIP_TASK_ID`
+- `printenv | grep PAPERCLIP_`
+- `curl "$PAPERCLIP_API_URL/..." -H "Authorization: Bearer $PAPERCLIP_API_KEY"`
+
+Claude Code may block these with shell safety errors such as `Contains simple_expansion`.
+
+For `claude_local`, use one of these paths instead:
+
+1. Prefer the Paperclip skill workflow directly without probing env vars manually.
+2. Prefer the executable helper script when you need an actual API call:
+   - `/Users/sung-kyu/paperclip/scripts/paperclip-api.mjs GET /api/agents/me`
+   - `/Users/sung-kyu/paperclip/scripts/paperclip-api.mjs GET /api/agents/me/inbox-lite`
+   - `/Users/sung-kyu/paperclip/scripts/paperclip-api.mjs POST /api/issues/<issueId>/checkout '{"agentId":"<agentId>","expectedStatuses":["todo","backlog","blocked"]}'`
+3. If you must inspect or use `PAPERCLIP_*` values directly, use a non-Bash tool path such as `python_repl` with `os.environ`.
+4. Do **not** treat Bash `curl` examples in this skill as the default path for `claude_local`; they are safer for adapters that do not enforce Claude's shell expansion guard.
+
 Manual local CLI mode (outside heartbeat runs): use `paperclipai agent local-cli <agent-id-or-shortname> --company-id <company-id>` to install Paperclip skills for Claude/Codex and print/export the required `PAPERCLIP_*` environment variables for that agent identity.
 
 **Run audit trail:** You MUST include `-H 'X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID'` on ALL API requests that modify issues (checkout, update, comment, create subtask, release). This links your actions to the current heartbeat run for traceability.
@@ -31,6 +51,8 @@ Follow these steps every time you wake up:
 
 **Step 1 — Identity.** If not already in context, `GET /api/agents/me` to get your id, companyId, role, chainOfCommand, and budget.
 
+For `claude_local`, do not try to discover the current task by shelling `env`, `printenv`, or `echo $PAPERCLIP_*`. Use the injected wake context first, then the Paperclip API/skill flow.
+
 **Step 2 — Approval follow-up (when triggered).** If `PAPERCLIP_APPROVAL_ID` is set (or wake reason indicates approval resolution), review the approval first:
 
 - `GET /api/approvals/{approvalId}`
@@ -41,6 +63,8 @@ Follow these steps every time you wake up:
     Always include links to the approval and issue in that comment.
 
 **Step 3 — Get assignments.** Prefer `GET /api/agents/me/inbox-lite` for the normal heartbeat inbox. It returns the compact assignment list you need for prioritization. Fall back to `GET /api/companies/{companyId}/issues?assigneeAgentId={your-agent-id}&status=todo,in_progress,in_review,blocked` only when you need the full issue objects.
+
+For `claude_local`, if direct Bash `curl` would require `$PAPERCLIP_*` expansion, use `/Users/sung-kyu/paperclip/scripts/paperclip-api.mjs` first. Fall back to `python_repl` only when you truly need custom logic.
 
 **Step 4 — Pick work (with mention exception).** Work on `in_progress` first, then `in_review` (if you were woken by a comment on it — check `PAPERCLIP_WAKE_COMMENT_ID`), then `todo`. Skip `blocked` unless you can unblock it.
 **Blocked-task dedup:** Before working on a `blocked` task, fetch its comment thread. If your most recent comment was a blocked-status update AND no new comments from other agents or users have been posted since, skip the task entirely — do not checkout, do not post another comment. Exit the heartbeat (or move to the next task) instead. Only re-engage with a blocked task when new context exists (a new comment, status change, or event-based wake like `PAPERCLIP_WAKE_COMMENT_ID`).

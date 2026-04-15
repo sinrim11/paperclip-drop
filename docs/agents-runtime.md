@@ -162,6 +162,7 @@ Typical failure causes:
 Claude-specific note:
 
 - If `ANTHROPIC_API_KEY` is set in adapter env or host environment, Claude uses API-key auth instead of subscription login. Paperclip surfaces this as a warning in environment tests, not a hard error.
+- `claude_local` may reject inline Bash commands that expand `PAPERCLIP_*` env vars (for example `curl "$PAPERCLIP_API_URL/..." ...`) with shell safety errors such as `Contains simple_expansion`. In that adapter, prefer the helper script `/Users/sung-kyu/paperclip/scripts/paperclip-api.mjs` or another non-inline path for Paperclip API calls.
 
 ## 9. Security and risk notes
 

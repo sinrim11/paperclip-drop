@@ -3,6 +3,9 @@ import { twMerge } from "tailwind-merge";
 import { deriveAgentUrlKey, deriveProjectUrlKey, normalizeProjectUrlKey, hasNonAsciiContent } from "@paperclipai/shared";
 import type { BillingType, FinanceDirection, FinanceEventKind } from "@paperclipai/shared";
 
+export const PAPERCLIP_DISPLAY_LOCALE = "ko-KR";
+export const PAPERCLIP_DISPLAY_TIME_ZONE = "Asia/Seoul";
+
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
@@ -11,21 +14,43 @@ export function formatCents(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
-export function formatDate(date: Date | string): string {
-  return new Date(date).toLocaleDateString("en-US", {
+export function formatDate(date: Date | string | number): string {
+  return new Date(date).toLocaleDateString(PAPERCLIP_DISPLAY_LOCALE, {
     month: "short",
     day: "numeric",
     year: "numeric",
+    timeZone: PAPERCLIP_DISPLAY_TIME_ZONE,
   });
 }
 
-export function formatDateTime(date: Date | string): string {
-  return new Date(date).toLocaleString("en-US", {
+export function formatDateTime(date: Date | string | number): string {
+  return new Date(date).toLocaleString(PAPERCLIP_DISPLAY_LOCALE, {
     month: "short",
     day: "numeric",
     year: "numeric",
     hour: "numeric",
     minute: "2-digit",
+    timeZone: PAPERCLIP_DISPLAY_TIME_ZONE,
+  });
+}
+
+export function formatDateTimeWithZone(date: Date | string | number): string {
+  return new Date(date).toLocaleString(PAPERCLIP_DISPLAY_LOCALE, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: PAPERCLIP_DISPLAY_TIME_ZONE,
+    timeZoneName: "short",
+  });
+}
+
+export function formatMonthDay(date: Date | string | number): string {
+  return new Date(date).toLocaleDateString(PAPERCLIP_DISPLAY_LOCALE, {
+    month: "short",
+    day: "numeric",
+    timeZone: PAPERCLIP_DISPLAY_TIME_ZONE,
   });
 }
 

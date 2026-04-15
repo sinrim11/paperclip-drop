@@ -26,6 +26,7 @@ import type { AdapterExecutionResult, AdapterInvocationMeta, AdapterSessionCodec
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { parseObject, asBoolean, asNumber, appendWithCap, MAX_EXCERPT_BYTES } from "../adapters/utils.js";
 import { costService } from "./costs.js";
+import { computeCodexCostUsd } from "./codex-pricing.js";
 import { trackAgentFirstHeartbeat } from "@paperclipai/shared/telemetry";
 import { getTelemetryClient } from "../telemetry.js";
 import { companySkillService } from "./company-skills.js";
@@ -720,12 +721,15 @@ export function shouldResetTaskSessionForWake(
   const wakeReason = readNonEmptyString(contextSnapshot?.wakeReason);
   if (
     wakeReason === "issue_assigned" ||
+    wakeReason === "issue_commented" ||
+    wakeReason === "issue_comment_mentioned" ||
     wakeReason === "execution_review_requested" ||
     wakeReason === "execution_approval_requested" ||
     wakeReason === "execution_changes_requested"
   ) {
     return true;
   }
+  if (readNonEmptyString(contextSnapshot?.wakeCommentId)) return true;
   return false;
 }
 
@@ -755,9 +759,12 @@ function describeSessionResetReason(
 
   const wakeReason = readNonEmptyString(contextSnapshot?.wakeReason);
   if (wakeReason === "issue_assigned") return "wake reason is issue_assigned";
+  if (wakeReason === "issue_commented") return "wake reason is issue_commented";
+  if (wakeReason === "issue_comment_mentioned") return "wake reason is issue_comment_mentioned";
   if (wakeReason === "execution_review_requested") return "wake reason is execution_review_requested";
   if (wakeReason === "execution_approval_requested") return "wake reason is execution_approval_requested";
   if (wakeReason === "execution_changes_requested") return "wake reason is execution_changes_requested";
+  if (readNonEmptyString(contextSnapshot?.wakeCommentId)) return "wake comment id was provided";
   return null;
 }
 
@@ -2581,7 +2588,27 @@ export function heartbeatService(db: Db) {
     const outputTokens = usage?.outputTokens ?? 0;
     const cachedInputTokens = usage?.cachedInputTokens ?? 0;
     const billingType = normalizeLedgerBillingType(result.billingType);
-    const additionalCostCents = normalizeBilledCostCents(result.costUsd, billingType);
+    // Derive a dollar cost for adapters whose CLI does not report one.
+    //   * Claude Code CLI emits `total_cost_usd` per invocation — use as-is.
+    //   * Codex CLI only emits token counts and those counts are session-
+    //     cumulative, so we compute an API-equivalent cost from the
+    //     session-delta usage (normalized above).
+    // For both adapters, when a real cost is available we also demote the
+    // `subscription_included` billing type to `metered_api` so the ledger
+    // does not force the cost to zero — users want to see the API-equivalent
+    // spend even when running on a flat subscription.
+    const derivedCostUsd =
+      result.costUsd ??
+      (agent.adapterType === "codex_local"
+        ? computeCodexCostUsd(result.model ?? null, { inputTokens, cachedInputTokens, outputTokens })
+        : null);
+    const effectiveBillingType: BillingType =
+      typeof derivedCostUsd === "number" &&
+      derivedCostUsd > 0 &&
+      billingType === "subscription_included"
+        ? "metered_api"
+        : billingType;
+    const additionalCostCents = normalizeBilledCostCents(derivedCostUsd, effectiveBillingType);
     const hasTokenUsage = inputTokens > 0 || outputTokens > 0 || cachedInputTokens > 0;
     const provider = result.provider ?? "unknown";
     const biller = resolveLedgerBiller(result);
@@ -2612,7 +2639,7 @@ export function heartbeatService(db: Db) {
         projectId: ledgerScope.projectId,
         provider,
         biller,
-        billingType,
+        billingType: effectiveBillingType,
         model: result.model ?? "unknown",
         inputTokens,
         cachedInputTokens,

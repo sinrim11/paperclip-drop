@@ -131,6 +131,8 @@ const env: NodeJS.ProcessEnv = {
   PAPERCLIP_UI_DEV_MIDDLEWARE: "true",
 };
 
+env.TZ ??= "Asia/Seoul";
+
 if (mode === "dev") {
   env.PAPERCLIP_DEV_SERVER_STATUS_FILE = devServerStatusFilePath;
   env.PAPERCLIP_MIGRATION_AUTO_APPLY ??= "true";

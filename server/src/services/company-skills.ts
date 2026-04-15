@@ -1459,27 +1459,83 @@ export function companySkillService(db: Db) {
   const projects = projectService(db);
   const secretsSvc = secretService(db);
 
+  async function isCompanyIsolatedForSkills(companyId: string): Promise<boolean> {
+    try {
+      const agentRows = await agents.list(companyId);
+      return agentRows.some((agent) => {
+        const cfg = agent.adapterConfig as Record<string, unknown> | null;
+        if (!cfg || typeof cfg !== "object") return false;
+        const sync = (cfg as Record<string, unknown>).paperclipSkillSync;
+        if (!sync || typeof sync !== "object" || Array.isArray(sync)) return false;
+        return Boolean((sync as Record<string, unknown>).isolated);
+      });
+    } catch {
+      return false;
+    }
+  }
+
   async function ensureBundledSkills(companyId: string) {
+    const isIsolated = await isCompanyIsolatedForSkills(companyId);
     for (const skillsRoot of resolveBundledSkillsRoot()) {
       const stats = await fs.stat(skillsRoot).catch(() => null);
       if (!stats?.isDirectory()) continue;
-      const bundledSkills = await readLocalSkillImports(companyId, skillsRoot)
-        .then((skills) => skills.map((skill) => ({
-          ...skill,
-          key: deriveCanonicalSkillKey(companyId, {
+      const rawBundled = await readLocalSkillImports(companyId, skillsRoot)
+        .catch(() => [] as ImportedSkill[]);
+      if (rawBundled.length === 0) continue;
+
+      if (isIsolated) {
+        const projectSkillsRoot = path.join(
+          resolvePaperclipInstanceRoot(),
+          "companies",
+          companyId,
+          "project-skills",
+        );
+        await fs.mkdir(projectSkillsRoot, { recursive: true });
+        const mapped: ImportedSkill[] = [];
+        for (const skill of rawBundled) {
+          const slug = normalizeSkillSlug(skill.slug) ?? skill.slug;
+          const projectDir = path.join(projectSkillsRoot, slug);
+          const projectDirExists = await fs.stat(projectDir).catch(() => null);
+          if (!projectDirExists && skill.packageDir) {
+            try {
+              await fs.cp(skill.packageDir, projectDir, { recursive: true });
+            } catch {
+              // If copy fails, skip this skill rather than pollute with repo paths.
+              continue;
+            }
+          }
+          const metadata = {
+            ...(skill.metadata ?? {}),
+            sourceKind: "paperclip_bundled",
+          };
+          mapped.push({
             ...skill,
-            metadata: {
-              ...(skill.metadata ?? {}),
-              sourceKind: "paperclip_bundled",
-            },
-          }),
+            key: `project/${slug}`,
+            slug,
+            packageDir: projectDir,
+            sourceType: "local_path",
+            sourceLocator: projectDir,
+            metadata,
+          });
+        }
+        if (mapped.length === 0) continue;
+        return upsertImportedSkills(companyId, mapped);
+      }
+
+      const bundledSkills = rawBundled.map((skill) => ({
+        ...skill,
+        key: deriveCanonicalSkillKey(companyId, {
+          ...skill,
           metadata: {
             ...(skill.metadata ?? {}),
             sourceKind: "paperclip_bundled",
           },
-        })))
-        .catch(() => [] as ImportedSkill[]);
-      if (bundledSkills.length === 0) continue;
+        }),
+        metadata: {
+          ...(skill.metadata ?? {}),
+          sourceKind: "paperclip_bundled",
+        },
+      }));
       return upsertImportedSkills(companyId, bundledSkills);
     }
     return [];

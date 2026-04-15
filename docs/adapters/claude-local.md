@@ -5,6 +5,47 @@ summary: Claude Code local adapter setup and configuration
 
 The `claude_local` adapter runs Anthropic's Claude Code CLI locally. It supports session persistence, skills injection, and structured output parsing.
 
+## Shell Safety Compatibility
+
+`claude_local` has one important runtime-specific difference from other local adapters:
+
+- The normal Paperclip API examples use shell env expansion such as `$PAPERCLIP_API_URL` and `$PAPERCLIP_API_KEY`
+- Claude Code's Bash tool may reject those commands with shell-safety errors such as `Contains simple_expansion`
+- This affects `claude_local` specifically; the same `curl` examples are usually fine in a normal shell, `codex_local`, or server-side scripts
+
+### What this means
+
+The official Paperclip API pattern is still valid:
+
+```sh
+curl -sS "$PAPERCLIP_API_URL/api/agents/me" \
+  -H "Authorization: Bearer $PAPERCLIP_API_KEY"
+```
+
+However, inside `claude_local`, prefer the file-based helper instead of inline Bash expansion:
+
+```sh
+/Users/sung-kyu/paperclip/scripts/paperclip-api.mjs GET /api/agents/me
+/Users/sung-kyu/paperclip/scripts/paperclip-api.mjs GET /api/agents/me/inbox-lite
+```
+
+The helper reads `PAPERCLIP_API_URL`, `PAPERCLIP_API_KEY`, and `PAPERCLIP_RUN_ID` from the environment internally, so Claude does not need to expand them in the shell command itself.
+
+### Recommended rule
+
+- `claude_local`: prefer `paperclip-api.mjs`
+- `codex_local` / normal shell / backend scripts: official `curl` examples are acceptable
+
+### Also avoid
+
+Inside `claude_local`, avoid these patterns when possible:
+
+- `echo $PAPERCLIP_TASK_ID`
+- `printenv | grep PAPERCLIP_`
+- `python -c '...'` or `node -e '...'` one-liners that inline auth/env logic
+
+When custom logic is required, prefer a file-based script or a non-Bash tool path over long inline shell snippets.
+
 ## Prerequisites
 
 - Claude Code CLI installed (`claude` command available)
@@ -63,3 +104,24 @@ Use the "Test Environment" button in the UI to validate the adapter config. It c
 - Working directory is absolute and available (auto-created if missing and permitted)
 - API key/auth mode hints (`ANTHROPIC_API_KEY` vs subscription login)
 - A live hello probe (`claude --print - --output-format stream-json --verbose` with prompt `Respond with hello.`) to verify CLI readiness
+
+## Troubleshooting
+
+### `Contains simple_expansion`
+
+If a run log shows a shell safety error like `Contains simple_expansion`, the usual cause is an inline Bash command that contains `$PAPERCLIP_*` expansion.
+
+Preferred fix:
+
+```sh
+/Users/sung-kyu/paperclip/scripts/paperclip-api.mjs GET /api/agents/me
+```
+
+Do not try to force the same call through:
+
+```sh
+curl -sS "$PAPERCLIP_API_URL/api/agents/me" \
+  -H "Authorization: Bearer $PAPERCLIP_API_KEY"
+```
+
+when the call is being executed by Claude Code's Bash tool.

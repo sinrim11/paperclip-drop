@@ -28,8 +28,10 @@ function resolveClaudeSkillsHome(config: Record<string, unknown>) {
   return path.join(home, ".claude", "skills");
 }
 
-async function buildClaudeSkillSnapshot(config: Record<string, unknown>): Promise<AdapterSkillSnapshot> {
-  const availableEntries = await readPaperclipRuntimeSkillEntries(config, __moduleDir);
+async function buildClaudeSkillSnapshot(config: Record<string, unknown>, companyId?: string): Promise<AdapterSkillSnapshot> {
+  const availableEntries = await readPaperclipRuntimeSkillEntries(config, __moduleDir, [], {
+    companyId,
+  });
   const availableByKey = new Map(availableEntries.map((entry) => [entry.key, entry]));
   const desiredSkills = resolvePaperclipDesiredSkillNames(config, availableEntries);
   const desiredSet = new Set(desiredSkills);
@@ -103,14 +105,14 @@ async function buildClaudeSkillSnapshot(config: Record<string, unknown>): Promis
 }
 
 export async function listClaudeSkills(ctx: AdapterSkillContext): Promise<AdapterSkillSnapshot> {
-  return buildClaudeSkillSnapshot(ctx.config);
+  return buildClaudeSkillSnapshot(ctx.config, ctx.companyId);
 }
 
 export async function syncClaudeSkills(
   ctx: AdapterSkillContext,
   _desiredSkills: string[],
 ): Promise<AdapterSkillSnapshot> {
-  return buildClaudeSkillSnapshot(ctx.config);
+  return buildClaudeSkillSnapshot(ctx.config, ctx.companyId);
 }
 
 export function resolveClaudeDesiredSkillNames(

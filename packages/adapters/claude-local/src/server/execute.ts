@@ -33,6 +33,10 @@ import {
 import { resolveClaudeDesiredSkillNames } from "./skills.js";
 import { isBedrockModelId } from "./models.js";
 import { prepareClaudePromptBundle } from "./prompt-cache.js";
+import {
+  prepareManagedClaudeConfigDir,
+  resolveManagedClaudeConfigDir,
+} from "./claude-home.js";
 
 const __moduleDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -300,7 +304,17 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
 
   const promptTemplate = asString(
     config.promptTemplate,
-    "You are agent {{agent.id}} ({{agent.name}}). Continue your Paperclip work.",
+    [
+      "You are agent {{agent.id}} ({{agent.name}}) running inside Paperclip.",
+      "Treat the current Paperclip wake context as authoritative over any resumed session memory.",
+      "If PAPERCLIP_TASK_ID, PAPERCLIP_WAKE_REASON, PAPERCLIP_WAKE_COMMENT_ID, or other PAPERCLIP_* env vars are present, use them first.",
+      "Do not inspect PAPERCLIP_* env vars with Bash commands like `env`, `printenv`, or `echo $VAR`; Claude safety policies may block them.",
+      "Prefer the Paperclip skill/API flow first.",
+      "For direct Paperclip API calls in claude_local, prefer `/Users/sung-kyu/paperclip/scripts/paperclip-api.mjs METHOD /api/... [jsonBody]` instead of Bash curl with $PAPERCLIP_* expansion.",
+      "If you must inspect env from Claude, use a non-Bash path such as python_repl.",
+      "Do not rely on legacy repo-local conventions such as `.paperclip/issues/current` unless the current run explicitly proves they exist.",
+      "Rebuild the current assignment from Paperclip APIs and the injected wake context, then continue the current task only.",
+    ].join(" "),
   );
   const model = asString(config.model, "");
   const effort = asString(config.effort, "");
@@ -329,13 +343,28 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     graceSec,
     extraArgs,
   } = runtimeConfig;
+  // If CLAUDE_CONFIG_DIR is not already explicitly set by adapter config, prepare a
+  // managed per-agent directory. This isolates Claude's auth/config state per agent.
+  const hasExplicitClaudeConfigDir =
+    typeof env.CLAUDE_CONFIG_DIR === "string" && env.CLAUDE_CONFIG_DIR.trim().length > 0;
+  if (!hasExplicitClaudeConfigDir) {
+    const managedClaudeConfigDir = await prepareManagedClaudeConfigDir(
+      process.env,
+      onLog,
+      agent.companyId,
+      agent.id,
+    ).catch(() => resolveManagedClaudeConfigDir(process.env, agent.companyId, agent.id));
+    env.CLAUDE_CONFIG_DIR = managedClaudeConfigDir;
+  }
   const effectiveEnv = Object.fromEntries(
     Object.entries({ ...process.env, ...env }).filter(
       (entry): entry is [string, string] => typeof entry[1] === "string",
     ),
   );
   const billingType = resolveClaudeBillingType(effectiveEnv);
-  const claudeSkillEntries = await readPaperclipRuntimeSkillEntries(config, __moduleDir);
+  const claudeSkillEntries = await readPaperclipRuntimeSkillEntries(config, __moduleDir, [], {
+    companyId: agent.companyId,
+  });
   const desiredSkillNames = new Set(resolveClaudeDesiredSkillNames(config, claudeSkillEntries));
   // When instructionsFilePath is configured, build a stable content-addressed
   // file that includes both the file content and the path directive, so we only

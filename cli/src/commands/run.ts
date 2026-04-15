@@ -33,6 +33,7 @@ interface StartedServer {
 }
 
 export async function runCommand(opts: RunOptions): Promise<void> {
+  process.env.TZ ??= "Asia/Seoul";
   const instanceId = resolvePaperclipInstanceId(opts.instance);
   process.env.PAPERCLIP_INSTANCE_ID = instanceId;
 

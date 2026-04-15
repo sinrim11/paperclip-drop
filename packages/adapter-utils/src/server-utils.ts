@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants as fsConstants, promises as fs, type Dirent } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type {
   AdapterSkillEntry,
@@ -867,14 +868,74 @@ function normalizeConfiguredPaperclipRuntimeSkills(value: unknown): PaperclipSki
   return out;
 }
 
+export function resolveCompanyProjectSkillsRoot(
+  companyId: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  if (!companyId) return null;
+  const paperclipHome =
+    typeof env.PAPERCLIP_HOME === "string" && env.PAPERCLIP_HOME.trim().length > 0
+      ? env.PAPERCLIP_HOME.trim()
+      : path.resolve(os.homedir(), ".paperclip");
+  const instanceId =
+    typeof env.PAPERCLIP_INSTANCE_ID === "string" && env.PAPERCLIP_INSTANCE_ID.trim().length > 0
+      ? env.PAPERCLIP_INSTANCE_ID.trim()
+      : "default";
+  return path.resolve(paperclipHome, "instances", instanceId, "companies", companyId, "project-skills");
+}
+
+export async function listCompanyProjectSkillEntries(
+  companyId: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<PaperclipSkillEntry[]> {
+  const root = resolveCompanyProjectSkillsRoot(companyId, env);
+  if (!root) return [];
+  const isDirectory = await fs.stat(root).then((stats) => stats.isDirectory()).catch(() => false);
+  if (!isDirectory) return [];
+  try {
+    const entries = await fs.readdir(root, { withFileTypes: true });
+    return entries
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => ({
+        key: `project/${entry.name}`,
+        runtimeName: entry.name,
+        source: path.join(root, entry.name),
+        required: false,
+        requiredReason: null,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function isPaperclipSkillSyncIsolated(config: Record<string, unknown>): boolean {
+  const raw = config.paperclipSkillSync;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return false;
+  return Boolean((raw as Record<string, unknown>).isolated);
+}
+
 export async function readPaperclipRuntimeSkillEntries(
   config: Record<string, unknown>,
   moduleDir: string,
   additionalCandidates: string[] = [],
+  options: { companyId?: string; env?: NodeJS.ProcessEnv } = {},
 ): Promise<PaperclipSkillEntry[]> {
   const configuredEntries = normalizeConfiguredPaperclipRuntimeSkills(config.paperclipRuntimeSkills);
   if (configuredEntries.length > 0) return configuredEntries;
-  return listPaperclipSkillEntries(moduleDir, additionalCandidates);
+
+  const projectSkillEntries = await listCompanyProjectSkillEntries(options.companyId, options.env);
+  // Isolation flag fully blocks user-area scanning.
+  if (isPaperclipSkillSyncIsolated(config)) {
+    return projectSkillEntries;
+  }
+  const userSkillEntries = await listPaperclipSkillEntries(moduleDir, additionalCandidates);
+  // Project-skills take priority. Drop any user-area entry whose runtimeName
+  // is already provided by project-skills to enforce a single source of truth.
+  const projectRuntimeNames = new Set(projectSkillEntries.map((entry) => entry.runtimeName));
+  const filteredUserEntries = userSkillEntries.filter(
+    (entry) => !projectRuntimeNames.has(entry.runtimeName),
+  );
+  return [...projectSkillEntries, ...filteredUserEntries];
 }
 
 export async function readPaperclipSkillMarkdown(
