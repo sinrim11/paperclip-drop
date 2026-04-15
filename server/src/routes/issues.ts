@@ -3,7 +3,8 @@ import { Router, type Request, type Response } from "express";
 import multer from "multer";
 import { z } from "zod";
 import type { Db } from "@paperclipai/db";
-import { issueExecutionDecisions } from "@paperclipai/db";
+import { issueExecutionDecisions, issueChangeFeed } from "@paperclipai/db";
+import { and as drizzleAnd, eq as drizzleEq, gt as drizzleGt, lte as drizzleLte, sql as drizzleSql } from "drizzle-orm";
 import {
   addIssueCommentSchema,
   createIssueAttachmentMetadataSchema,
@@ -746,6 +747,98 @@ export function issueRoutes(
       mentionedProjects,
       currentExecutionWorkspace,
       workProducts,
+    });
+  });
+
+  /**
+   * Delta sync endpoint: returns changes to an issue (and its related
+   * entities: comments, documents, approvals, attachments, relations)
+   * that occurred after `afterSeq`. Powers cache-friendly incremental
+   * fetches instead of full reloads.
+   *
+   * Protocol:
+   *   GET /issues/:id/sync?afterSeq=<bigint>
+   *   → {
+   *       snapshotSeq: string,       // max change_seq at time of query
+   *       changes: Array<{...}>,     // appended changes in change_seq order
+   *       fullResyncRequired: boolean // true if afterSeq is too old / gap detected
+   *     }
+   *
+   * When `fullResyncRequired` is true (e.g., afterSeq points to a change
+   * that no longer exists, or a gap was detected), the client must fetch
+   * the full issue state via /issues/:id before resuming delta sync.
+   */
+  router.get("/issues/:id/sync", async (req, res) => {
+    const id = req.params.id as string;
+    const issue = await svc.getById(id);
+    if (!issue) {
+      res.status(404).json({ error: "Issue not found" });
+      return;
+    }
+    assertCompanyAccess(req, issue.companyId);
+
+    const afterSeqRaw = typeof req.query.afterSeq === "string" ? req.query.afterSeq : "0";
+    let afterSeq: bigint;
+    try {
+      afterSeq = BigInt(afterSeqRaw);
+      if (afterSeq < 0n) afterSeq = 0n;
+    } catch {
+      res.status(400).json({ error: "afterSeq must be a non-negative integer" });
+      return;
+    }
+    const limit = Math.max(1, Math.min(500, Number(req.query.limit) || 200));
+
+    const snapshotRow = await db
+      .select({ maxSeq: drizzleSql<string>`coalesce(max(${issueChangeFeed.changeSeq}), 0)::text` })
+      .from(issueChangeFeed)
+      .where(
+        drizzleAnd(
+          drizzleEq(issueChangeFeed.companyId, issue.companyId),
+          drizzleEq(issueChangeFeed.issueId, issue.id),
+        ),
+      )
+      .then((rows) => rows[0]);
+    const snapshotSeq = BigInt(snapshotRow?.maxSeq ?? "0");
+
+    const rows = snapshotSeq > afterSeq
+      ? await db
+        .select()
+        .from(issueChangeFeed)
+        .where(
+          drizzleAnd(
+            drizzleEq(issueChangeFeed.companyId, issue.companyId),
+            drizzleEq(issueChangeFeed.issueId, issue.id),
+            drizzleGt(issueChangeFeed.changeSeq, afterSeq),
+            drizzleLte(issueChangeFeed.changeSeq, snapshotSeq),
+          ),
+        )
+        .orderBy(issueChangeFeed.changeSeq)
+        .limit(limit)
+      : [];
+
+    // Until producers start writing to issue_change_feed inside each mutation,
+    // any afterSeq > 0 that has no matching rows forces a full resync. This
+    // is the correctness anchor: clients must never silently miss changes.
+    const fullResyncRequired = afterSeq > 0n && snapshotSeq === 0n;
+    const hasMore = rows.length === limit && BigInt(String(rows[rows.length - 1]?.changeSeq ?? "0")) < snapshotSeq;
+
+    res.json({
+      issueId: issue.id,
+      snapshotSeq: snapshotSeq.toString(),
+      afterSeq: afterSeq.toString(),
+      fullResyncRequired,
+      hasMore,
+      changes: rows.map((row) => ({
+        changeSeq: String(row.changeSeq),
+        entityType: row.entityType,
+        entityId: row.entityId,
+        changeKind: row.changeKind,
+        actorAgentId: row.actorAgentId,
+        actorUserId: row.actorUserId,
+        summary: row.summary,
+        detail: row.detailJson,
+        createdAt: row.createdAt,
+      })),
     });
   });
 

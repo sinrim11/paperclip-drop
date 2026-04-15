@@ -826,21 +826,40 @@ export function deriveTaskKeyWithHeartbeatFallback(
 
 export function shouldResetTaskSessionForWake(
   contextSnapshot: Record<string, unknown> | null | undefined,
+  taskSession?: { taskKey?: string | null } | null,
 ) {
   if (contextSnapshot?.forceFreshSession === true) return true;
 
   const wakeReason = readNonEmptyString(contextSnapshot?.wakeReason);
+
+  // Assignment / review / approval events always require a fresh session —
+  // they signal a meaningful context change or governance gate.
   if (
     wakeReason === "issue_assigned" ||
-    wakeReason === "issue_commented" ||
-    wakeReason === "issue_comment_mentioned" ||
     wakeReason === "execution_review_requested" ||
     wakeReason === "execution_approval_requested" ||
     wakeReason === "execution_changes_requested"
   ) {
     return true;
   }
-  if (readNonEmptyString(contextSnapshot?.wakeCommentId)) return true;
+
+  // For comment-driven wakes, preserve the session when we already have a task
+  // session bound to the same task key (which is derived from the issue id).
+  // The caller looks up the task session via getTaskSession(taskKey), so a
+  // non-null `taskSession` here implies the prior session was for the same
+  // ticket. Resetting in that case wastes prompt-cache locality and discards
+  // in-flight analysis whenever a collaborator adds a comment.
+  if (
+    wakeReason === "issue_commented" ||
+    wakeReason === "issue_comment_mentioned" ||
+    readNonEmptyString(contextSnapshot?.wakeCommentId)
+  ) {
+    if (taskSession && readNonEmptyString(taskSession.taskKey)) {
+      return false; // Same issue scope → resume for cache reuse.
+    }
+    return true; // No prior session or scope unknown → reset for safety.
+  }
+
   return false;
 }
 
@@ -3134,7 +3153,7 @@ export function heartbeatService(db: Db) {
     const taskSession = taskKey
       ? await getTaskSession(agent.companyId, agent.id, agent.adapterType, taskKey)
       : null;
-    const resetTaskSession = shouldResetTaskSessionForWake(context);
+    const resetTaskSession = shouldResetTaskSessionForWake(context, taskSession);
     const sessionResetReason = describeSessionResetReason(context);
     const taskSessionForRun = resetTaskSession ? null : taskSession;
     const explicitResumeSessionParams = normalizeSessionParams(

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { inferOpenAiCompatibleBiller, type AdapterExecutionContext, type AdapterExecutionResult } from "@paperclipai/adapter-utils";
 import {
@@ -49,6 +50,44 @@ function stripCodexRolloutNoise(text: string): string {
     kept.push(part);
   }
   return kept.join("\n");
+}
+
+/**
+ * Compute a hash of the instructions file + desired skill keys.
+ * Used to detect when a resumed Codex session was saved with stale
+ * instructions or a different skill set, so we can force a fresh session
+ * instead of silently using outdated guidance.
+ *
+ * Mirrors the claude-local `promptBundleKey` pattern.
+ */
+async function computeCodexInstructionsBundleHash(input: {
+  instructionsFilePath: string;
+  desiredSkillKeys: string[];
+  model: string;
+}): Promise<string> {
+  const hash = createHash("sha256");
+  hash.update("paperclip-codex-instructions-bundle:v1\n");
+  hash.update(`model:${input.model}\n`);
+
+  if (input.instructionsFilePath) {
+    try {
+      const contents = await fs.readFile(input.instructionsFilePath, "utf8");
+      hash.update("instructions\n");
+      hash.update(contents);
+      hash.update("\n");
+    } catch {
+      hash.update("instructions:unreadable\n");
+    }
+  } else {
+    hash.update("instructions:none\n");
+  }
+
+  const sortedKeys = [...input.desiredSkillKeys].sort();
+  for (const key of sortedKeys) {
+    hash.update(`skill:${key}\n`);
+  }
+
+  return hash.digest("hex");
 }
 
 function firstNonEmptyLine(text: string): string {
@@ -401,17 +440,32 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const runtimeSessionParams = parseObject(runtime.sessionParams);
   const runtimeSessionId = asString(runtimeSessionParams.sessionId, runtime.sessionId ?? "");
   const runtimeSessionCwd = asString(runtimeSessionParams.cwd, "");
+  const runtimeInstructionsBundleHash = asString(runtimeSessionParams.instructionsBundleHash, "");
+  const instructionsFilePathForHash = asString(config.instructionsFilePath, "").trim();
+  const currentInstructionsBundleHash = await computeCodexInstructionsBundleHash({
+    instructionsFilePath: instructionsFilePathForHash,
+    desiredSkillKeys: Array.from(desiredSkillNames),
+    model,
+  });
+  const hasMatchingInstructionsBundle =
+    runtimeInstructionsBundleHash.length === 0 ||
+    runtimeInstructionsBundleHash === currentInstructionsBundleHash;
   const canResumeSession =
     runtimeSessionId.length > 0 &&
+    hasMatchingInstructionsBundle &&
     (runtimeSessionCwd.length === 0 || path.resolve(runtimeSessionCwd) === path.resolve(cwd));
   const sessionId = canResumeSession ? runtimeSessionId : null;
   if (runtimeSessionId && !canResumeSession) {
+    const reason =
+      !hasMatchingInstructionsBundle
+        ? `instructions bundle changed (${runtimeInstructionsBundleHash.slice(0, 12)} → ${currentInstructionsBundleHash.slice(0, 12)})`
+        : `cwd mismatch ("${runtimeSessionCwd}" → "${cwd}")`;
     await onLog(
       "stdout",
-      `[paperclip] Codex session "${runtimeSessionId}" was saved for cwd "${runtimeSessionCwd}" and will not be resumed in "${cwd}".\n`,
+      `[paperclip] Codex session "${runtimeSessionId}" will not be resumed: ${reason}. Starting fresh session.\n`,
     );
   }
-  const instructionsFilePath = asString(config.instructionsFilePath, "").trim();
+  const instructionsFilePath = instructionsFilePathForHash;
   const instructionsDir = instructionsFilePath ? `${path.dirname(instructionsFilePath)}/` : "";
   let instructionsPrefix = "";
   let instructionsChars = 0;
@@ -563,6 +617,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       ? ({
         sessionId: resolvedSessionId,
         cwd,
+        instructionsBundleHash: currentInstructionsBundleHash,
         ...(workspaceId ? { workspaceId } : {}),
         ...(workspaceRepoUrl ? { repoUrl: workspaceRepoUrl } : {}),
         ...(workspaceRepoRef ? { repoRef: workspaceRepoRef } : {}),
