@@ -3830,8 +3830,21 @@ export function heartbeatService(db: Db) {
               ? "timed_out"
               : "failed";
 
+      const usageCostUsd = (() => {
+        if (adapterResult.costUsd != null) return { costUsd: adapterResult.costUsd };
+        if (normalizedUsage && agent.adapterType === "codex_local") {
+          const derived = computeCodexCostUsd(adapterResult.model ?? null, {
+            inputTokens: normalizedUsage.inputTokens,
+            cachedInputTokens: normalizedUsage.cachedInputTokens,
+            outputTokens: normalizedUsage.outputTokens,
+          });
+          if (derived != null) return { costUsd: derived, costDerived: true };
+        }
+        return {};
+      })();
+
       const usageJson =
-        normalizedUsage || adapterResult.costUsd != null
+        normalizedUsage || adapterResult.costUsd != null || Object.keys(usageCostUsd).length > 0
           ? ({
               ...(normalizedUsage ?? {}),
               ...(rawUsage ? {
@@ -3851,7 +3864,7 @@ export function heartbeatService(db: Db) {
               provider: readNonEmptyString(adapterResult.provider) ?? "unknown",
               biller: resolveLedgerBiller(adapterResult),
               model: readNonEmptyString(adapterResult.model) ?? "unknown",
-              ...(adapterResult.costUsd != null ? { costUsd: adapterResult.costUsd } : {}),
+              ...usageCostUsd,
               billingType: normalizeLedgerBillingType(adapterResult.billingType),
             } as Record<string, unknown>)
           : null;
